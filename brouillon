@@ -1,0 +1,126 @@
+import pandas as pd
+from sklearn.preprocessing import StandardScaler
+from sklearn.ensemble import IsolationForest
+import streamlit as st
+import time
+
+# -----------------------------
+# CONFIG
+# -----------------------------
+BATCH_SIZE = 20
+REFRESH_TIME = 10
+
+st.set_page_config(layout="wide")
+
+# -----------------------------
+# 1️⃣ Charger CSV UNE SEULE FOIS
+# -----------------------------
+df = pd.read_csv("data.csv")
+
+# -----------------------------
+# 2️⃣ Nettoyage
+# -----------------------------
+threshold = 0.7 * len(df)
+df = df.dropna(axis=1, thresh=threshold)
+
+num_cols = df.select_dtypes(include=['float64', 'int64']).columns
+df[num_cols] = df[num_cols].fillna(0)
+
+# -----------------------------
+# 3️⃣ Features
+# -----------------------------
+features = [
+    'tcp.packets.sent','bytes.rcvd','packets.sent',
+    'flows.as_server','flows.as_client','packets.rcvd',
+    'score','udp.packets.sent','other_ip.packets.sent'
+]
+
+X = df[features]
+X_scaled = StandardScaler().fit_transform(X)
+
+# -----------------------------
+# 4️⃣ Détection anomalies
+# -----------------------------
+model = IsolationForest(contamination=0.01, random_state=42)
+df["anomaly"] = model.fit_predict(X_scaled)
+
+# -----------------------------
+# 5️⃣ Classification anomalies
+# -----------------------------
+def classify(row):
+    if row['bytes.rcvd'] > 1e6:
+        return "Trafic élevé"
+    elif row['other_ip.packets.sent'] > 100:
+        return "Communication externe"
+    elif row['flows.as_client'] > 1000:
+        return "Scan réseau"
+    else:
+        return "Autre"
+
+df["Anomaly_Type"] = df.apply(classify, axis=1)
+
+# -----------------------------
+# 6️⃣ Simulation temps réel
+# -----------------------------
+if "rows_to_show" not in st.session_state:
+    st.session_state.rows_to_show = BATCH_SIZE
+
+display_df = df.head(st.session_state.rows_to_show)
+
+# -----------------------------
+# DASHBOARD
+# -----------------------------
+st.title("🛡️ Network Anomaly Detection Dashboard")
+
+# METRICS
+total_logs = len(display_df)
+total_anomalies = len(display_df[display_df["anomaly"] == -1])
+normal_logs = total_logs - total_anomalies
+
+c1,c2,c3 = st.columns(3)
+c1.metric("Logs", total_logs)
+c2.metric("Anomalies", total_anomalies)
+c3.metric("Normal", normal_logs)
+
+st.divider()
+
+# TABLE
+view = st.radio("Afficher :", ["Tous","Anomalies"], horizontal=True)
+
+if view == "Anomalies":
+    table = display_df[display_df["anomaly"] == -1]
+else:
+    table = display_df
+
+st.dataframe(table, use_container_width=True)
+
+# DETAILS
+st.subheader("🔎 Détails anomalie")
+
+anoms = display_df[display_df["anomaly"] == -1]
+
+if len(anoms) > 0:
+    idx = st.selectbox("Choisir anomalie", anoms.index)
+    row = anoms.loc[idx]
+
+    colA, colB = st.columns([1,2])
+
+    with colA:
+        st.write("IP :", row.get("ip","N/A"))
+        st.write("Type :", row["Anomaly_Type"])
+        st.write("Score :", row.get("score","N/A"))
+
+    with colB:
+        st.bar_chart(row[features])
+
+else:
+    st.info("Aucune anomalie détectée")
+
+# AUTO REFRESH
+time.sleep(REFRESH_TIME)
+st.session_state.rows_to_show = min(
+    st.session_state.rows_to_show + BATCH_SIZE,
+    len(df)
+)
+
+st.rerun()
